@@ -1,0 +1,109 @@
+version: '3.8'
+
+services:
+  # Qdrant Vector Database
+  qdrant:
+    image: qdrant/qdrant:v1.9.1
+    container_name: medical-rag-qdrant
+    ports:
+      - "6333:6333"
+      - "6334:6334"
+    volumes:
+      - qdrant_data:/qdrant/storage
+    environment:
+      - QDRANT__SERVICE__HTTP_PORT=6333
+      - QDRANT__SERVICE__GRPC_PORT=6334
+    restart: unless-stopped
+    # healthcheck:
+    #   test: ["CMD", "curl", "-f", "http://localhost:6333/"]
+    #   interval: 30s
+    #   timeout: 20s
+    #   retries: 5
+    #   start_period: 60s
+
+  # Ollama Service
+  ollama:
+    image: ollama/ollama:latest
+    container_name: medical-rag-ollama
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+    environment:
+      - OLLAMA_HOST=0.0.0.0:11434
+    restart: unless-stopped
+    # healthcheck:
+    #   test: ["CMD", "curl", "-f", "http://localhost:11434/api/tags"]
+    #   interval: 30s
+    #   timeout: 20s
+    #   retries: 5
+    #   start_period: 90s
+
+  # Medical RAG Application
+  medical-rag-app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: medical-rag-app
+    ports:
+      - "8501:8501"  # Ingestion app
+      - "8502:8502"  # Chat app
+    volumes:
+      - app_data:/app/data
+      - app_logs:/app/logs
+      - ./config:/app/config:ro  # Read-only config mount
+    environment:
+      - QDRANT_HOST=qdrant
+      - QDRANT_PORT=6333
+      - QDRANT_URL=http://qdrant:6333
+      - OLLAMA_HOST=ollama
+      - OLLAMA_PORT=11434
+      - OLLAMA_BASE_URL=http://ollama:11434
+      - PYTHONPATH=/app
+    depends_on:
+      - qdrant
+      - ollama
+    restart: unless-stopped
+    # healthcheck:
+    #   test: ["CMD", "curl", "-f", "http://localhost:8501/health"]
+    #   interval: 30s
+    #   timeout: 10s
+    #   retries: 3
+    #   start_period: 60s
+
+  # Model Downloader (runs once to download Ollama models)
+  model-downloader:
+    image: ollama/ollama:latest
+    container_name: medical-rag-model-downloader
+    volumes:
+      - ollama_data:/root/.ollama
+    environment:
+      - OLLAMA_HOST=ollama:11434
+    depends_on:
+      - ollama
+    command: >
+      bash -c "
+        echo 'Waiting for Ollama to be ready...' &&
+        sleep 10 &&
+        echo 'Downloading embedding model...' &&
+        ollama pull nomic-embed-text &&
+        echo 'Downloading chat models...' &&
+        ollama pull llama3.2:latest &&
+        echo 'All models downloaded successfully!'
+      "
+    restart: "no"
+
+volumes:
+  qdrant_data:
+    driver: local
+  ollama_data:
+    driver: local
+  app_data:
+    driver: local
+  app_logs:
+    driver: local
+
+networks:
+  default:
+    driver: bridge
+    name: medical-rag-network
